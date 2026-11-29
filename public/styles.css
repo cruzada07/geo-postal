@@ -107,3 +107,26 @@ button:disabled {
   font-size: 0.8rem;
   margin-top: 0.25rem;
 }
+
+#map-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+#map-wrapper[hidden] {
+  display: none;
+}
+
+#map {
+  height: 220px;
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  z-index: 1;
+}
+
+.map-hint {
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+}
