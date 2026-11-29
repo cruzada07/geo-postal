@@ -1,6 +1,10 @@
 const btnLocate = document.getElementById('btn-locate');
 const statusEl = document.getElementById('status');
 const resultEl = document.getElementById('result');
+const mapWrapper = document.getElementById('map-wrapper');
+
+let map = null;
+let marker = null;
 
 btnLocate.addEventListener('click', () => {
   if (!('geolocation' in navigator)) {
@@ -8,73 +12,83 @@ btnLocate.addEventListener('click', () => {
     return;
   }
 
-  statusEl.textContent = 'Solicitando permiso y calculando coordenadas...';
+  resultEl.hidden = true;
+  statusEl.textContent = 'Obteniendo ubicación...';
   btnLocate.disabled = true;
-
-  const geoOptions = {
-    enableHighAccuracy: true,
-    timeout: 10000,
-    maximumAge: 0
-  };
 
   navigator.geolocation.getCurrentPosition(
     onGeoSuccess,
     onGeoError,
-    geoOptions
+    {
+      enableHighAccuracy: true,
+      timeout: 8000,
+      maximumAge: 0
+    }
   );
 });
 
 function onGeoSuccess(position) {
   const { latitude, longitude, accuracy } = position.coords;
-
-  statusEl.textContent = `Coordenadas obtenidas (±${Math.round(accuracy)}m). Consultando código postal...`;
-  btnLocate.disabled = false;
-
-  console.log('Coordenadas crudas:', { latitude, longitude, accuracy });
-  // Aquí llamaremos a la API de Nominatim en el Paso 4
+  statusEl.textContent = `Coordenadas obtenidas (±${Math.round(accuracy)} m). Consultando...`;
+  updateMap(latitude, longitude);
+  getPostalCode(latitude, longitude);
 }
 
 function onGeoError(error) {
   btnLocate.disabled = false;
-
-  switch (error.code) {
-    case error.PERMISSION_DENIED:
-      statusEl.textContent = 'Permiso denegado. Habilita la ubicación en tu navegador para continuar.';
-      break;
-    case error.POSITION_UNAVAILABLE:
-      statusEl.textContent = 'Ubicación no disponible. El dispositivo no pudo determinar su posición.';
-      break;
-    case error.TIMEOUT:
-      statusEl.textContent = 'Tiempo de espera agotado al intentar obtener tu ubicación.';
-      break;
-    default:
-      statusEl.textContent = `Error desconocido de geolocalización: ${error.message}`;
-  }
+  const messages = {
+    [error.PERMISSION_DENIED]: 'Permiso denegado. Habilita la ubicación en tu navegador.',
+    [error.POSITION_UNAVAILABLE]: 'Ubicación no disponible en este dispositivo.',
+    [error.TIMEOUT]: 'Tiempo de espera agotado.'
+  };
+  statusEl.textContent = messages[error.code] || `Error: ${error.message}`;
 }
 
-function onGeoSuccess(position) {
-  const { latitude, longitude, accuracy } = position.coords;
+function updateMap(lat, lon) {
+  mapWrapper.hidden = false;
 
-  statusEl.textContent = `Coordenadas obtenidas (±${Math.round(accuracy)}m). Consultando código postal...`;
-  
-  // Llamamos a nuestra función asíncrona pasando las coordenadas
-  getPostalCode(latitude, longitude);
+  if (!map) {
+    map = L.map('map').setView([lat, lon], 16);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+
+    marker = L.marker([lat, lon], { draggable: true }).addTo(map);
+
+    // Al arrastrar el pin manualmente
+    marker.on('dragend', () => {
+      const pos = marker.getLatLng();
+      statusEl.textContent = 'Consultando nueva ubicación...';
+      getPostalCode(pos.lat, pos.lng);
+    });
+
+    // Al hacer clic en cualquier punto del mapa
+    map.on('click', (e) => {
+      marker.setLatLng(e.latlng);
+      statusEl.textContent = 'Consultando nueva ubicación...';
+      getPostalCode(e.latlng.lat, e.latlng.lng);
+    });
+  } else {
+    map.setView([lat, lon], 16);
+    marker.setLatLng([lat, lon]);
+  }
+
+  // Asegurar que Leaflet calcule bien el tamaño tras quitar [hidden]
+  setTimeout(() => map.invalidateSize(), 50);
 }
 
 async function getPostalCode(lat, lon) {
   const endpoint = new URL('https://nominatim.openstreetmap.org/reverse');
-  
   endpoint.search = new URLSearchParams({
     format: 'jsonv2',
-    lat: lat,
-    lon: lon,
+    lat,
+    lon,
     zoom: '18',
     addressdetails: '1'
   }).toString();
 
   try {
     const response = await fetch(endpoint, {
-      method: 'GET',
       headers: {
         'Accept': 'application/json',
         'Accept-Language': 'es'
@@ -82,13 +96,13 @@ async function getPostalCode(lat, lon) {
     });
 
     if (!response.ok) {
-      throw new Error(`Error HTTP del servidor: ${response.status} ${response.statusText}`);
+      throw new Error(`Error HTTP: ${response.status}`);
     }
 
     const data = await response.json();
     renderResult(data);
-
   } catch (error) {
+    resultEl.hidden = true;
     statusEl.textContent = `No se pudo obtener la dirección: ${error.message}`;
   } finally {
     btnLocate.disabled = false;
@@ -96,28 +110,30 @@ async function getPostalCode(lat, lon) {
 }
 
 function renderResult(data) {
-  // 1. Validar si Nominatim encontró una entidad geográfica para esas coordenadas
   if (data.error) {
     resultEl.hidden = true;
     statusEl.textContent = `Sin resultados geográficos: ${data.error}`;
     return;
   }
 
-  // 2. Extraer campos de forma defensiva (Optional Chaining + Nullish Coalescing)
   const address = data.address ?? {};
   const postcode = address.postcode;
 
-  // 3. Caso real: Coordenadas válidas en una zona sin código postal mapeado
   if (!postcode) {
     resultEl.hidden = true;
-    const placeName = data.display_name || 'esta ubicación';
-    statusEl.textContent = `Ubicación detectada (${placeName}), pero OpenStreetMap no tiene un código postal registrado aquí.`;
+    statusEl.textContent = 'OpenStreetMap no tiene un código postal registrado en este punto.';
     return;
   }
 
-  // 4. Construir el árbol DOM de forma segura (sin innerHTML)
-  const locality = address.city || address.town || address.village || address.suburb || 'Localidad no especificada';
+  const district = address.city_district || address.suburb || address.town || address.city || '';
   const country = address.country || '';
+
+  const cleanAddressParts = [
+    address.road,
+    address.neighbourhood || address.suburb,
+    district,
+    address.city
+  ].filter(Boolean);
 
   resultEl.replaceChildren();
 
@@ -127,10 +143,10 @@ function renderResult(data) {
 
   const locationDetail = document.createElement('p');
   locationDetail.className = 'location-detail';
-  locationDetail.textContent = `${locality}${country ? `, ${country}` : ''}`;
+  locationDetail.textContent = `${district}${country ? `, ${country}` : ''}`;
 
   const fullAddress = document.createElement('small');
-  fullAddress.textContent = data.display_name;
+  fullAddress.textContent = [...new Set(cleanAddressParts)].join(', ');
 
   resultEl.append(codeLabel, locationDetail, fullAddress);
   resultEl.hidden = false;
